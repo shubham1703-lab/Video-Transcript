@@ -1,0 +1,6 @@
+{
+  "name": "SageScribe — Local Lecture Transcriber",
+  "description": "Drop lecture videos or audio files to extract audio locally, transcribe with timestamps, search live text, and export clean Markdown, Plain Text, or SRT transcripts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

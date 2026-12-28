@@ -1,0 +1,82 @@
+@import "tailwindcss";
+
+@theme {
+  --color-light-primary: #0F5238;
+  --color-light-on-primary: #FFFFFF;
+  --color-light-primary-container: #2D6A4F;
+  --color-light-on-primary-container: #A8E7C5;
+  --color-light-secondary: #4C6357;
+  --color-light-on-secondary: #FFFFFF;
+  --color-light-secondary-container: #CFE9D8;
+  --color-light-on-secondary-container: #526A5C;
+  --color-light-tertiary: #842600;
+  --color-light-on-tertiary: #FFFFFF;
+  --color-light-tertiary-container: #AD3500;
+  --color-light-on-tertiary-container: #FFCFC0;
+  --color-light-error: #BA1A1A;
+  --color-light-on-error: #FFFFFF;
+  --color-light-error-container: #FFDAD6;
+  --color-light-on-error-container: #93000A;
+  --color-light-background: #F8FAF6;
+  --color-light-on-background: #191C1A;
+  --color-light-surface: #F8FAF6;
+  --color-light-surface-dim: #D8DBD7;
+  --color-light-surface-bright: #F8FAF6;
+  --color-light-surface-container-lowest: #FFFFFF;
+  --color-light-surface-container-low: #F2F4F0;
+  --color-light-surface-container: #ECEEEA;
+  --color-light-surface-container-high: #E7E9E5;
+  --color-light-surface-container-highest: #E1E3DF;
+  --color-light-on-surface: #191C1A;
+  --color-light-surface-variant: #DBE5DD;
+  --color-light-on-surface-variant: #404943;
+  --color-light-outline: #707973;
+  --color-light-outline-variant: #BFC9C1;
+  --color-light-inverse-surface: #2E312F;
+  --color-light-inverse-on-surface: #EFF1ED;
+  --color-light-inverse-primary: #95D4B3;
+
+  --font-display: "Newsreader", Georgia, "Times New Roman", serif;
+  --font-headline: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-title: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-body: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-label: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --radius-sm: 4px;
+  --radius-DEFAULT: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+
+  --spacing-gutter-xs: 4px;
+  --spacing-gutter-sm: 8px;
+  --spacing-gutter-md: 16px;
+  --spacing-gutter-lg: 24px;
+  --spacing-gutter-xl: 32px;
+}
+
+@layer base {
+  body {
+    background-color: var(--color-light-surface);
+    color: var(--color-light-on-surface);
+    font-family: var(--font-body);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+/* Smooth subtle scrollbar matching the calm sage surface */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background-color: #BFC9C1;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: #707973;
+}
