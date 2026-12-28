@@ -128,7 +128,7 @@ export function DropzoneSection({
                     : "Drop a 300–400 MB lecture video here, or browse your disk"}
                 </h2>
                 <p className="font-body text-[14px] leading-[22px] text-[#404943]">
-                  MP4, MOV, WEBM, MP3, M4A, or WAV · Audio extracted locally in browser before transcription
+                  MP4, MKV, MOV, WEBM, MP3, M4A, or WAV · Audio extracted locally in browser (Web Audio / ffmpeg.wasm)
                 </p>
               </div>
             </div>

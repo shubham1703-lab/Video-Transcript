@@ -1,7 +1,10 @@
+import { extractMono16kWithFFmpeg } from "./ffmpegExtractor";
+
 export const TARGET_SAMPLE_RATE = 16000;
 export const SERVER_CHUNK_DURATION_SEC = 90;
 export const LOCAL_CHUNK_DURATION_SEC = 30;
 export const MAX_DIRECT_UPLOAD_BYTES = 18 * 1024 * 1024;
+export const MAX_WEBAUDIO_FILE_BYTES = 120 * 1024 * 1024;
 
 export interface ExtractedChunk {
   index: number;
@@ -155,74 +158,79 @@ function guessMimeType(file: File): string {
 async function decodeToMono16k(
   file: File,
   onStage?: (message: string) => void,
-): Promise<{ mono: Float32Array; durationSec: number }> {
+): Promise<{ mono: Float32Array; durationSec: number; decoder: "webaudio" | "ffmpeg" }> {
   const probedDuration = await getMediaDuration(file);
   const AudioCtx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 
-  if (!AudioCtx) {
-    throw new Error("This browser does not support Web Audio decoding.");
-  }
+  const preferFFmpeg =
+    file.size > MAX_WEBAUDIO_FILE_BYTES || /\.(mkv|avi|flv|wmv|ogv|ts|m2ts)$/i.test(file.name);
 
-  onStage?.("Extracting audio track locally in browser…");
-  let ctx: AudioContext | null = null;
-  try {
-    const arrayBuffer = await file.arrayBuffer();
-    ctx = new AudioCtx();
-    const decoded = await ctx.decodeAudioData(arrayBuffer);
-    onStage?.("Resampling audio to 16 kHz mono…");
-    const mono = await downsampleTo16kMono(decoded);
-    const durationSec = decoded.duration || probedDuration || mono.length / TARGET_SAMPLE_RATE;
-    return { mono, durationSec };
-  } finally {
-    if (ctx) {
-      try {
-        await ctx.close();
-      } catch {
-        // ignore
+  if (AudioCtx && !preferFFmpeg) {
+    onStage?.("Extracting audio track locally in browser…");
+    let ctx: AudioContext | null = null;
+    try {
+      const arrayBuffer = await file.arrayBuffer();
+      ctx = new AudioCtx();
+      const decoded = await ctx.decodeAudioData(arrayBuffer);
+      onStage?.("Resampling audio to 16 kHz mono…");
+      const mono = await downsampleTo16kMono(decoded);
+      const durationSec = decoded.duration || probedDuration || mono.length / TARGET_SAMPLE_RATE;
+      return { mono, durationSec, decoder: "webaudio" };
+    } catch {
+      onStage?.("Browser decoder skipped this format · Switching to local ffmpeg.wasm…");
+    } finally {
+      if (ctx) {
+        try {
+          await ctx.close();
+        } catch {
+          // ignore
+        }
       }
     }
   }
+
+  const ff = await extractMono16kWithFFmpeg(file, TARGET_SAMPLE_RATE, onStage);
+  return {
+    mono: ff.mono,
+    durationSec: ff.durationSec || probedDuration,
+    decoder: "ffmpeg",
+  };
 }
 
 /**
  * Extracts raw 16 kHz mono Float32 PCM chunks for in-browser Whisper transcription
  * (zero server, zero cloud upload, works on GitHub Pages!).
+ * Automatically falls back to local ffmpeg.wasm for MKV/AC3/large video files.
  */
 export async function prepareMediaForLocalWhisper(
   file: File,
   onStage?: (message: string) => void,
 ): Promise<PreparedLocalMedia> {
-  try {
-    const { mono, durationSec } = await decodeToMono16k(file, onStage);
-    const chunkSamples = LOCAL_CHUNK_DURATION_SEC * TARGET_SAMPLE_RATE;
-    const total = Math.max(1, Math.ceil(mono.length / chunkSamples));
-    const chunks: LocalPcmChunk[] = [];
+  const { mono, durationSec, decoder } = await decodeToMono16k(file, onStage);
+  const chunkSamples = LOCAL_CHUNK_DURATION_SEC * TARGET_SAMPLE_RATE;
+  const total = Math.max(1, Math.ceil(mono.length / chunkSamples));
+  const chunks: LocalPcmChunk[] = [];
 
-    for (let i = 0; i < total; i++) {
-      const startSample = i * chunkSamples;
-      const endSample = Math.min(mono.length, startSample + chunkSamples);
-      chunks.push({
-        index: i,
-        total,
-        startSec: Math.round((startSample / TARGET_SAMPLE_RATE) * 100) / 100,
-        endSec: Math.round((endSample / TARGET_SAMPLE_RATE) * 100) / 100,
-        samples: mono.subarray(startSample, endSample).slice(),
-      });
-    }
-
-    const pcmMb = ((mono.byteLength) / (1024 * 1024)).toFixed(1);
-    return {
-      durationSec,
-      audioSummary: `16 kHz mono PCM · ${pcmMb} MB · Local Whisper`,
-      chunks,
-    };
-  } catch {
-    throw new Error(
-      "Your browser could not decode the audio track from this file (common with MKV/AC3 containers). Please convert it to MP4 (AAC), WebM, MOV, MP3, M4A, or WAV and drop it again.",
-    );
+  for (let i = 0; i < total; i++) {
+    const startSample = i * chunkSamples;
+    const endSample = Math.min(mono.length, startSample + chunkSamples);
+    chunks.push({
+      index: i,
+      total,
+      startSec: Math.round((startSample / TARGET_SAMPLE_RATE) * 100) / 100,
+      endSec: Math.round((endSample / TARGET_SAMPLE_RATE) * 100) / 100,
+      samples: mono.subarray(startSample, endSample).slice(),
+    });
   }
+
+  const pcmMb = (mono.byteLength / (1024 * 1024)).toFixed(1);
+  return {
+    durationSec,
+    audioSummary: `16 kHz mono PCM · ${pcmMb} MB · ${decoder === "ffmpeg" ? "ffmpeg.wasm + " : ""}Local Whisper`,
+    chunks,
+  };
 }
 
 /**
