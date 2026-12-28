@@ -1,5 +1,6 @@
 export const TARGET_SAMPLE_RATE = 16000;
-export const CHUNK_DURATION_SEC = 90;
+export const SERVER_CHUNK_DURATION_SEC = 90;
+export const LOCAL_CHUNK_DURATION_SEC = 30;
 export const MAX_DIRECT_UPLOAD_BYTES = 18 * 1024 * 1024;
 
 export interface ExtractedChunk {
@@ -12,6 +13,14 @@ export interface ExtractedChunk {
   byteLength: number;
 }
 
+export interface LocalPcmChunk {
+  index: number;
+  total: number;
+  startSec: number;
+  endSec: number;
+  samples: Float32Array;
+}
+
 export interface PreparedMedia {
   durationSec: number;
   strategy: "wav-chunks" | "direct-file";
@@ -19,9 +28,16 @@ export interface PreparedMedia {
   chunks: ExtractedChunk[];
 }
 
+export interface PreparedLocalMedia {
+  durationSec: number;
+  audioSummary: string;
+  chunks: LocalPcmChunk[];
+}
+
 export function getMediaDuration(file: File): Promise<number> {
   return new Promise((resolve) => {
-    const isVideo = file.type.startsWith("video/") || /\.(mp4|mkv|mov|webm|avi)$/i.test(file.name);
+    const isVideo =
+      file.type.startsWith("video/") || /\.(mp4|mkv|mov|webm|avi)$/i.test(file.name);
     const el = document.createElement(isVideo ? "video" : "audio");
     const url = URL.createObjectURL(file);
     let settled = false;
@@ -70,13 +86,13 @@ function encodeMonoWavPCM16(samples: Float32Array, sampleRate: number): ArrayBuf
   view.setUint32(4, 36 + dataLength, true);
   writeAscii(8, "WAVE");
   writeAscii(12, "fmt ");
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true); // PCM format
-  view.setUint16(22, 1, true); // Mono
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
   view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true); // byte rate
-  view.setUint16(32, 2, true); // block align
-  view.setUint16(34, 16, true); // bits per sample
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
   writeAscii(36, "data");
   view.setUint32(40, dataLength, true);
 
@@ -136,32 +152,92 @@ function guessMimeType(file: File): string {
   return map[ext] ?? "";
 }
 
+async function decodeToMono16k(
+  file: File,
+  onStage?: (message: string) => void,
+): Promise<{ mono: Float32Array; durationSec: number }> {
+  const probedDuration = await getMediaDuration(file);
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+
+  if (!AudioCtx) {
+    throw new Error("This browser does not support Web Audio decoding.");
+  }
+
+  onStage?.("Extracting audio track locally in browser…");
+  let ctx: AudioContext | null = null;
+  try {
+    const arrayBuffer = await file.arrayBuffer();
+    ctx = new AudioCtx();
+    const decoded = await ctx.decodeAudioData(arrayBuffer);
+    onStage?.("Resampling audio to 16 kHz mono…");
+    const mono = await downsampleTo16kMono(decoded);
+    const durationSec = decoded.duration || probedDuration || mono.length / TARGET_SAMPLE_RATE;
+    return { mono, durationSec };
+  } finally {
+    if (ctx) {
+      try {
+        await ctx.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+/**
+ * Extracts raw 16 kHz mono Float32 PCM chunks for in-browser Whisper transcription
+ * (zero server, zero cloud upload, works on GitHub Pages!).
+ */
+export async function prepareMediaForLocalWhisper(
+  file: File,
+  onStage?: (message: string) => void,
+): Promise<PreparedLocalMedia> {
+  try {
+    const { mono, durationSec } = await decodeToMono16k(file, onStage);
+    const chunkSamples = LOCAL_CHUNK_DURATION_SEC * TARGET_SAMPLE_RATE;
+    const total = Math.max(1, Math.ceil(mono.length / chunkSamples));
+    const chunks: LocalPcmChunk[] = [];
+
+    for (let i = 0; i < total; i++) {
+      const startSample = i * chunkSamples;
+      const endSample = Math.min(mono.length, startSample + chunkSamples);
+      chunks.push({
+        index: i,
+        total,
+        startSec: Math.round((startSample / TARGET_SAMPLE_RATE) * 100) / 100,
+        endSec: Math.round((endSample / TARGET_SAMPLE_RATE) * 100) / 100,
+        samples: mono.subarray(startSample, endSample).slice(),
+      });
+    }
+
+    const pcmMb = ((mono.byteLength) / (1024 * 1024)).toFixed(1);
+    return {
+      durationSec,
+      audioSummary: `16 kHz mono PCM · ${pcmMb} MB · Local Whisper`,
+      chunks,
+    };
+  } catch {
+    throw new Error(
+      "Your browser could not decode the audio track from this file (common with MKV/AC3 containers). Please convert it to MP4 (AAC), WebM, MOV, MP3, M4A, or WAV and drop it again.",
+    );
+  }
+}
+
 /**
  * Extracts audio locally in the browser into 16kHz mono 16-bit PCM WAV chunks
- * (90s each, ~2.88 MB per chunk). Falls back to direct upload for small files
- * whose container cannot be decoded by Web Audio API.
+ * for the server-side Gemini transcription endpoint.
  */
 export async function prepareMediaForTranscription(
   file: File,
   onStage?: (message: string) => void,
 ): Promise<PreparedMedia> {
   const probedDuration = await getMediaDuration(file);
-  const AudioCtx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-
-  if (AudioCtx && file.size <= 500 * 1024 * 1024) {
-    onStage?.("Extracting audio track locally in browser…");
-    let ctx: AudioContext | null = null;
+  if (file.size <= 500 * 1024 * 1024) {
     try {
-      const arrayBuffer = await file.arrayBuffer();
-      ctx = new AudioCtx();
-      const decoded = await ctx.decodeAudioData(arrayBuffer);
-      onStage?.("Downsampling audio to 16 kHz mono WAV…");
-      const mono = await downsampleTo16kMono(decoded);
-      const durationSec = decoded.duration || probedDuration || mono.length / TARGET_SAMPLE_RATE;
-
-      const chunkSamples = CHUNK_DURATION_SEC * TARGET_SAMPLE_RATE;
+      const { mono, durationSec } = await decodeToMono16k(file, onStage);
+      const chunkSamples = SERVER_CHUNK_DURATION_SEC * TARGET_SAMPLE_RATE;
       const total = Math.max(1, Math.ceil(mono.length / chunkSamples));
       const chunks: ExtractedChunk[] = [];
       let totalWavBytes = 0;
@@ -192,14 +268,6 @@ export async function prepareMediaForTranscription(
       };
     } catch {
       // Fall through to direct file upload if supported
-    } finally {
-      if (ctx) {
-        try {
-          await ctx.close();
-        } catch {
-          // ignore
-        }
-      }
     }
   }
 
@@ -230,12 +298,6 @@ export async function prepareMediaForTranscription(
         },
       ],
     };
-  }
-
-  if (file.size > MAX_DIRECT_UPLOAD_BYTES && !directSupported) {
-    throw new Error(
-      "This video container could not be decoded locally in your browser (common with MKV/AC3 files). Please convert it to MP4 (AAC), WebM, MOV, MP3, or WAV and drop it again.",
-    );
   }
 
   throw new Error(

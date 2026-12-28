@@ -4,8 +4,10 @@ import { DropzoneSection } from "./components/DropzoneSection";
 import { ProgressCard } from "./components/ProgressCard";
 import { TranscriptCard } from "./components/TranscriptCard";
 import {
+  prepareMediaForLocalWhisper,
   prepareMediaForTranscription,
   type ExtractedChunk,
+  type PreparedLocalMedia,
   type PreparedMedia,
 } from "./lib/audioExtractor";
 import {
@@ -24,14 +26,28 @@ import type {
   TranscriptTab,
 } from "./types/transcript";
 
+type EngineMode = "local" | "server";
+
 interface ActiveJob {
   lectureId: string;
   file: File;
-  prepared: PreparedMedia | null;
+  mode: EngineMode;
+  serverPrepared: PreparedMedia | null;
+  localPrepared: PreparedLocalMedia | null;
   nextChunkIndex: number;
   running: boolean;
   paused: boolean;
   lastContextText: string;
+}
+
+interface WorkerMessage {
+  type: "model-progress" | "chunk-result" | "chunk-error";
+  requestId?: number;
+  status?: string;
+  file?: string;
+  progress?: number;
+  segments?: Array<{ startSec: number; endSec: number; text: string }>;
+  error?: string;
 }
 
 export default function App() {
@@ -50,7 +66,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TranscriptTab>("timestamped");
   const [searchQuery, setSearchQuery] = useState("");
   const [copied, setCopied] = useState(false);
-  const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
+  // Default to local in-browser Whisper so static hosts (GitHub Pages) work out of the box.
+  const [engineMode, setEngineMode] = useState<EngineMode>("local");
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [mediaIsVideo, setMediaIsVideo] = useState(false);
   const [mediaLectureId, setMediaLectureId] = useState<string | null>(null);
@@ -59,28 +76,36 @@ export default function App() {
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const activeJobRef = useRef<ActiveJob | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const workerRef = useRef<Worker | null>(null);
+  const workerReqIdRef = useRef(0);
   const copyTimerRef = useRef<number | null>(null);
 
   const activeLecture =
-    lectures.find((l) => l.id === activeLectureId) ?? lectures[0] ?? createInitialSampleLecture();
+    lectures.find((l) => l.id === activeLectureId) ??
+    lectures[0] ??
+    createInitialSampleLecture();
 
   // Persist lectures locally in browser storage
   useEffect(() => {
     saveLectures(lectures);
   }, [lectures]);
 
-  // Check server readiness without exposing any credentials
+  // Switch automatically to server-side transcription only when a backend with a key is live
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/health")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { hasApiKey?: boolean } | null) => {
-        if (!cancelled && data && typeof data.hasApiKey === "boolean") {
-          setHasApiKey(data.hasApiKey);
+    fetch("./api/health")
+      .then((res) => {
+        const ct = res.headers.get("content-type") ?? "";
+        if (!res.ok || !ct.includes("application/json")) return null;
+        return res.json() as Promise<{ hasApiKey?: boolean }>;
+      })
+      .then((data) => {
+        if (!cancelled && data?.hasApiKey === true) {
+          setEngineMode("server");
         }
       })
       .catch(() => {
-        // Ignore transient health check failure
+        // Static host (e.g. GitHub Pages): stay on local Whisper mode silently
       });
     return () => {
       cancelled = true;
@@ -94,10 +119,15 @@ export default function App() {
     };
   }, [mediaUrl]);
 
-  // Clean up copy feedback timer
+  // Clean up worker and timers on unmount
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      if (abortControllerRef.current) abortControllerRef.current.abort();
+      if (workerRef.current) {
+        workerRef.current.terminate();
+        workerRef.current = null;
+      }
     };
   }, []);
 
@@ -144,13 +174,89 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [activeLecture.id, activeLecture.isSample, activeLecture.status]);
 
-  const transcribeChunk = useCallback(
+  const getWhisperWorker = useCallback((): Worker => {
+    if (!workerRef.current) {
+      workerRef.current = new Worker(
+        new URL("./workers/whisperWorker.ts", import.meta.url),
+        { type: "module" },
+      );
+    }
+    return workerRef.current;
+  }, []);
+
+  const transcribeChunkLocal = useCallback(
+    (
+      samples: Float32Array,
+      startSec: number,
+      endSec: number,
+      onModelProgress: (msg: string) => void,
+    ): Promise<Array<{ startSec: number; endSec: number; text: string }>> => {
+      const worker = getWhisperWorker();
+      const requestId = ++workerReqIdRef.current;
+
+      return new Promise((resolve, reject) => {
+        const handleMessage = (event: MessageEvent<WorkerMessage>) => {
+          const data = event.data;
+          if (!data) return;
+
+          if (data.type === "model-progress") {
+            if (data.status === "progress" && typeof data.progress === "number") {
+              const pct = Math.round(data.progress);
+              const fileLabel = data.file ? ` (${data.file.split("/").pop()})` : "";
+              onModelProgress(
+                `Downloading local Whisper model${fileLabel}… ${pct}% (cached in browser after first run)`,
+              );
+            } else if (data.status === "ready") {
+              onModelProgress("Local Whisper model ready · Transcribing on-device…");
+            }
+            return;
+          }
+
+          if (data.requestId !== requestId) return;
+
+          worker.removeEventListener("message", handleMessage);
+          worker.removeEventListener("error", handleError);
+
+          if (data.type === "chunk-result") {
+            resolve(Array.isArray(data.segments) ? data.segments : []);
+          } else if (data.type === "chunk-error") {
+            reject(new Error(data.error || "Local Whisper worker error."));
+          }
+        };
+
+        const handleError = (event: ErrorEvent) => {
+          worker.removeEventListener("message", handleMessage);
+          worker.removeEventListener("error", handleError);
+          reject(new Error(event.message || "Local Whisper worker crashed."));
+        };
+
+        worker.addEventListener("message", handleMessage);
+        worker.addEventListener("error", handleError);
+
+        // Pass a cloned buffer so retry remains possible if needed
+        const transferable = samples.slice();
+        worker.postMessage(
+          {
+            type: "transcribe-chunk",
+            requestId,
+            audio: transferable,
+            startSec,
+            endSec,
+          },
+          [transferable.buffer],
+        );
+      });
+    },
+    [getWhisperWorker],
+  );
+
+  const transcribeChunkServer = useCallback(
     async (
       chunk: ExtractedChunk,
       previousContext: string,
       signal: AbortSignal,
     ): Promise<Array<{ startSec: number; endSec: number; text: string }>> => {
-      const response = await fetch("/api/transcribe", {
+      const response = await fetch("./api/transcribe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal,
@@ -173,20 +279,13 @@ export default function App() {
         : {};
 
       if (!response.ok) {
-        if (response.status === 404 || response.status === 405 || !isJson) {
-          throw new Error(
-            "Transcription requires a running backend server (server.ts with GEMINI_API_KEY). Static hosts like GitHub Pages can run the UI, search, playback, and exports, but cannot execute /api/transcribe. Deploy with AI Studio Publish or a Node host (Render, Railway, Fly.io) to transcribe new files.",
-          );
-        }
         throw new Error(
           data.error || `Server returned status ${response.status} during transcription.`,
         );
       }
 
       if (!isJson) {
-        throw new Error(
-          "Unexpected non-JSON response from /api/transcribe. Make sure the Node backend is running.",
-        );
+        throw new Error("Server transcription endpoint returned unexpected non-JSON data.");
       }
 
       return Array.isArray(data.segments) ? data.segments : [];
@@ -196,8 +295,9 @@ export default function App() {
 
   const runJobLoop = useCallback(
     async (job: ActiveJob) => {
-      if (!job.prepared) return;
-      const chunks = job.prepared.chunks;
+      const chunks =
+        job.mode === "local" ? job.localPrepared?.chunks : job.serverPrepared?.chunks;
+      if (!chunks || chunks.length === 0) return;
       job.running = true;
 
       while (job.nextChunkIndex < chunks.length) {
@@ -206,24 +306,53 @@ export default function App() {
           return;
         }
 
-        const chunk = chunks[job.nextChunkIndex];
-        const controller = new AbortController();
-        abortControllerRef.current = controller;
+        const idx = job.nextChunkIndex;
+        const chunk = chunks[idx];
 
         updateLecture(job.lectureId, (prev) => ({
           ...prev,
           status: "transcribing",
-          statusLine: `Transcribing chunk ${chunk.index + 1} of ${chunk.total} (${formatTimestamp(chunk.startSec)} – ${formatTimestamp(chunk.endSec)})…`,
+          statusLine:
+            job.mode === "local"
+              ? `Transcribing locally · chunk ${chunk.index + 1} of ${chunk.total} (${formatTimestamp(chunk.startSec)} – ${formatTimestamp(chunk.endSec)})…`
+              : `Transcribing chunk ${chunk.index + 1} of ${chunk.total} (${formatTimestamp(chunk.startSec)} – ${formatTimestamp(chunk.endSec)})…`,
           errorMessage: undefined,
           updatedAt: Date.now(),
         }));
 
         try {
-          const newSegments = await transcribeChunk(
-            chunk,
-            job.lastContextText,
-            controller.signal,
-          );
+          let newSegments: Array<{ startSec: number; endSec: number; text: string }> = [];
+
+          if (job.mode === "local") {
+            const localChunk = job.localPrepared!.chunks[idx];
+            newSegments = await transcribeChunkLocal(
+              localChunk.samples,
+              localChunk.startSec,
+              localChunk.endSec,
+              (msg) => {
+                if (activeJobRef.current !== job || job.paused) return;
+                updateLecture(job.lectureId, (prev) => ({
+                  ...prev,
+                  statusLine: msg,
+                }));
+              },
+            );
+          } else {
+            const controller = new AbortController();
+            abortControllerRef.current = controller;
+            try {
+              const serverChunk = job.serverPrepared!.chunks[idx];
+              newSegments = await transcribeChunkServer(
+                serverChunk,
+                job.lastContextText,
+                controller.signal,
+              );
+            } finally {
+              if (abortControllerRef.current === controller) {
+                abortControllerRef.current = null;
+              }
+            }
+          }
 
           if (activeJobRef.current !== job) {
             job.running = false;
@@ -239,8 +368,8 @@ export default function App() {
           const percent = Math.round((completed / chunks.length) * 100);
           const done = completed >= chunks.length;
 
-          const stampedSegments: TranscriptSegment[] = newSegments.map((s, idx) => ({
-            id: `${job.lectureId}-c${chunk.index}-s${idx}`,
+          const stampedSegments: TranscriptSegment[] = newSegments.map((s, sIdx) => ({
+            id: `${job.lectureId}-c${chunk.index}-s${sIdx}`,
             startSec: s.startSec,
             endSec: s.endSec,
             text: s.text,
@@ -255,7 +384,7 @@ export default function App() {
             progressPercent: percent,
             status: done ? "complete" : job.paused ? "paused" : "transcribing",
             statusLine: done
-              ? `Transcription complete · ${formatTimestamp(prev.durationSec)} processed`
+              ? `Transcription complete · ${formatTimestamp(prev.durationSec)} processed${job.mode === "local" ? " locally on-device" : ""}`
               : job.paused
                 ? `Paused after chunk ${completed} of ${chunks.length} (${formatTimestamp(chunk.endSec)})`
                 : `Completed chunk ${completed} of ${chunks.length} · ${formatTimestamp(chunk.endSec)} / ${formatTimestamp(prev.durationSec)}`,
@@ -276,26 +405,21 @@ export default function App() {
           updateLecture(job.lectureId, (prev) => ({
             ...prev,
             status: "error",
-            statusLine: `Stopped at chunk ${chunk.index + 1} of ${chunk.total}`,
+            statusLine: `Stopped at chunk ${chunk.index + 1} of ${chunks.length}`,
             errorMessage: message,
             updatedAt: Date.now(),
           }));
           return;
-        } finally {
-          if (abortControllerRef.current === controller) {
-            abortControllerRef.current = null;
-          }
         }
       }
 
       job.running = false;
     },
-    [transcribeChunk, updateLecture],
+    [transcribeChunkLocal, transcribeChunkServer, updateLecture],
   );
 
   const handleFileSelected = useCallback(
     async (file: File) => {
-      // Cancel any running transcription
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
         abortControllerRef.current = null;
@@ -318,18 +442,24 @@ export default function App() {
       setActiveTab("timestamped");
 
       const exportFilename = `${deriveExportBase(file.name)}.md`;
+      const activeMode = engineMode;
+
       const newLecture: LectureRecord = {
         id: lectureId,
         filename: file.name,
         title: deriveTitleFromFilename(file.name),
         fileSizeBytes: file.size,
         durationSec: 0,
-        languageLabel: "Auto-detected",
+        languageLabel:
+          activeMode === "local" ? "English (Whisper local)" : "Auto-detected",
         status: "extracting",
         progressPercent: 4,
         transcribedSec: 0,
         statusLine: "Extracting audio track locally in browser…",
-        hardwareLine: "Preparing local WAV chunks…",
+        hardwareLine:
+          activeMode === "local"
+            ? "Preparing 16 kHz PCM for local Whisper…"
+            : "Preparing local WAV chunks…",
         segments: [],
         createdAt: Date.now(),
         updatedAt: Date.now(),
@@ -343,7 +473,9 @@ export default function App() {
       const job: ActiveJob = {
         lectureId,
         file,
-        prepared: null,
+        mode: activeMode,
+        serverPrepared: null,
+        localPrepared: null,
         nextChunkIndex: 0,
         running: false,
         paused: false,
@@ -353,32 +485,61 @@ export default function App() {
 
       const extractStart = performance.now();
       try {
-        const prepared = await prepareMediaForTranscription(file, (stage) => {
+        if (activeMode === "local") {
+          const prepared = await prepareMediaForLocalWhisper(file, (stage) => {
+            if (activeJobRef.current !== job) return;
+            updateLecture(lectureId, (prev) => ({
+              ...prev,
+              statusLine: stage,
+              updatedAt: Date.now(),
+            }));
+          });
+
           if (activeJobRef.current !== job) return;
+
+          const elapsedSec = ((performance.now() - extractStart) / 1000).toFixed(1);
+          job.localPrepared = prepared;
+
           updateLecture(lectureId, (prev) => ({
             ...prev,
-            statusLine: stage,
+            durationSec: prepared.durationSec,
+            totalChunks: prepared.chunks.length,
+            completedChunks: 0,
+            progressPercent: 8,
+            status: "transcribing",
+            statusLine: `Audio extracted in ${elapsedSec}s · Loading local Whisper engine (first run downloads ~40 MB once)…`,
+            hardwareLine: prepared.audioSummary,
+            extractedWavInfo: prepared.audioSummary,
             updatedAt: Date.now(),
           }));
-        });
+        } else {
+          const prepared = await prepareMediaForTranscription(file, (stage) => {
+            if (activeJobRef.current !== job) return;
+            updateLecture(lectureId, (prev) => ({
+              ...prev,
+              statusLine: stage,
+              updatedAt: Date.now(),
+            }));
+          });
 
-        if (activeJobRef.current !== job) return;
+          if (activeJobRef.current !== job) return;
 
-        const elapsedSec = ((performance.now() - extractStart) / 1000).toFixed(1);
-        job.prepared = prepared;
+          const elapsedSec = ((performance.now() - extractStart) / 1000).toFixed(1);
+          job.serverPrepared = prepared;
 
-        updateLecture(lectureId, (prev) => ({
-          ...prev,
-          durationSec: prepared.durationSec,
-          totalChunks: prepared.chunks.length,
-          completedChunks: 0,
-          progressPercent: 8,
-          status: "transcribing",
-          statusLine: `Audio extracted in ${elapsedSec}s · Starting transcription (1/${prepared.chunks.length})…`,
-          hardwareLine: prepared.audioSummary,
-          extractedWavInfo: prepared.audioSummary,
-          updatedAt: Date.now(),
-        }));
+          updateLecture(lectureId, (prev) => ({
+            ...prev,
+            durationSec: prepared.durationSec,
+            totalChunks: prepared.chunks.length,
+            completedChunks: 0,
+            progressPercent: 8,
+            status: "transcribing",
+            statusLine: `Audio extracted in ${elapsedSec}s · Starting transcription (1/${prepared.chunks.length})…`,
+            hardwareLine: prepared.audioSummary,
+            extractedWavInfo: prepared.audioSummary,
+            updatedAt: Date.now(),
+          }));
+        }
 
         await runJobLoop(job);
       } catch (err) {
@@ -398,7 +559,7 @@ export default function App() {
         }));
       }
     },
-    [runJobLoop, updateLecture],
+    [engineMode, runJobLoop, updateLecture],
   );
 
   const handleTogglePause = useCallback(() => {
@@ -435,7 +596,10 @@ export default function App() {
         statusLine: `Paused after chunk ${prev.completedChunks ?? 0} of ${prev.totalChunks ?? 1} · Click Resume to continue`,
         updatedAt: Date.now(),
       }));
-    } else if (activeLecture.status === "paused" && job.prepared) {
+    } else if (
+      activeLecture.status === "paused" &&
+      (job.localPrepared || job.serverPrepared)
+    ) {
       job.paused = false;
       updateLecture(activeLecture.id, (prev) => ({
         ...prev,
@@ -451,7 +615,7 @@ export default function App() {
   const handleRetry = useCallback(() => {
     const job = activeJobRef.current;
     if (job && job.lectureId === activeLecture.id) {
-      if (job.prepared) {
+      if (job.localPrepared || job.serverPrepared) {
         job.paused = false;
         updateLecture(activeLecture.id, (prev) => ({
           ...prev,
@@ -554,7 +718,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAF6] text-[#191C1A]">
-      <Header status={activeLecture.status} hasApiKey={hasApiKey} />
+      <Header status={activeLecture.status} engineMode={engineMode} />
 
       <main className="flex-1 w-full max-w-[960px] mx-auto px-4 sm:px-8 py-6 flex flex-col gap-6">
         <DropzoneSection

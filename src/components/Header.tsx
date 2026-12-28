@@ -3,23 +3,25 @@ import type { TranscriptionStatus } from "../types/transcript";
 
 interface HeaderProps {
   status: TranscriptionStatus;
-  hasApiKey: boolean | null;
+  engineMode: "local" | "server";
 }
 
-export function Header({ status, hasApiKey }: HeaderProps) {
+export function Header({ status, engineMode }: HeaderProps) {
+  const isLocal = engineMode === "local";
+
   const badgeText =
     status === "extracting"
       ? "Extracting Audio"
       : status === "transcribing"
-        ? "Transcribing Now"
+        ? isLocal
+          ? "Transcribing Locally"
+          : "Transcribing Now"
         : status === "error"
           ? "Check Engine"
-          : hasApiKey === false
-            ? "Key Required"
-            : "Local Prep Ready";
+          : "Local Engine Ready";
 
   const badgeTone =
-    status === "error" || hasApiKey === false
+    status === "error"
       ? "bg-[#FFDAD6] text-[#93000A]"
       : "bg-[#CFE9D8] text-[#526A5C]";
 
@@ -35,7 +37,9 @@ export function Header({ status, hasApiKey }: HeaderProps) {
               SageScribe
             </span>
             <span className="font-mono text-[12px] leading-4 text-[#404943] tabular-nums truncate mt-0.5">
-              Browser Audio Prep · Timestamped Studio
+              {isLocal
+                ? "On-Device Browser Engine · Zero Cloud Upload"
+                : "Browser Audio Prep · Timestamped Studio"}
             </span>
           </div>
         </div>
@@ -54,7 +58,7 @@ export function Header({ status, hasApiKey }: HeaderProps) {
           <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#ECEEEA] border border-[#BFC9C1] whitespace-nowrap shrink-0">
             <Cpu className="w-4 h-4 text-[#404943] shrink-0" aria-hidden="true" />
             <span className="font-mono text-[12px] leading-4 text-[#191C1A]">
-              gemini-3.5-transcribe
+              {isLocal ? "whisper-tiny.en · local" : "gemini-3.5-transcribe"}
             </span>
           </div>
         </div>
