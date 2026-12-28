@@ -163,14 +163,29 @@ export default function App() {
         }),
       });
 
-      const data = (await response.json().catch(() => ({}))) as {
-        error?: string;
-        segments?: Array<{ startSec: number; endSec: number; text: string }>;
-      };
+      const contentType = response.headers.get("content-type") ?? "";
+      const isJson = contentType.includes("application/json");
+      const data = isJson
+        ? ((await response.json().catch(() => ({}))) as {
+            error?: string;
+            segments?: Array<{ startSec: number; endSec: number; text: string }>;
+          })
+        : {};
 
       if (!response.ok) {
+        if (response.status === 404 || response.status === 405 || !isJson) {
+          throw new Error(
+            "Transcription requires a running backend server (server.ts with GEMINI_API_KEY). Static hosts like GitHub Pages can run the UI, search, playback, and exports, but cannot execute /api/transcribe. Deploy with AI Studio Publish or a Node host (Render, Railway, Fly.io) to transcribe new files.",
+          );
+        }
         throw new Error(
           data.error || `Server returned status ${response.status} during transcription.`,
+        );
+      }
+
+      if (!isJson) {
+        throw new Error(
+          "Unexpected non-JSON response from /api/transcribe. Make sure the Node backend is running.",
         );
       }
 
