@@ -5,7 +5,7 @@ import { ProgressCard } from "./components/ProgressCard";
 import { TranscriptCard } from "./components/TranscriptCard";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import {
-  downloadExtractedAudioWav,
+  downloadExtractedAudioMp3,
   prepareMediaForLocalWhisper,
   prepareMediaForTranscription,
   type ExtractedChunk,
@@ -17,6 +17,7 @@ import {
   deriveExportBase,
   deriveTitleFromFilename,
   exportLectureByFormat,
+  formatFileSize,
   formatTimestamp,
   getCopyPayload,
   loadSavedLectures,
@@ -100,6 +101,9 @@ export default function App() {
   const [mediaLectureId, setMediaLectureId] = useState<string | null>(null);
   const [activeMediaTimeSec, setActiveMediaTimeSec] = useState<number | null>(null);
   const [downloadableAudioIds, setDownloadableAudioIds] = useState<string[]>([]);
+  const [audioDownloadProgress, setAudioDownloadProgress] = useState<number | null>(
+    null,
+  );
 
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const activeJobRef = useRef<ActiveJob | null>(null);
@@ -711,28 +715,32 @@ export default function App() {
     [activeLecture, updateLecture],
   );
 
-  const handleDownloadAudio = useCallback(() => {
-    if (!activeLecture) return;
+  const handleDownloadAudio = useCallback(async () => {
+    if (!activeLecture || audioDownloadProgress !== null) return;
     const entry = extractedAudioMapRef.current.get(activeLecture.id);
     if (!entry) return;
     try {
-      const savedName = downloadExtractedAudioWav(entry.filename, {
+      setAudioDownloadProgress(0);
+      const { filename, byteSize } = await downloadExtractedAudioMp3(entry.filename, {
         localChunks: entry.localChunks,
         serverChunks: entry.serverChunks,
+        onProgress: (pct) => setAudioDownloadProgress(pct),
       });
       updateLecture(activeLecture.id, (prev) => ({
         ...prev,
-        lastSavedMessage: `Downloaded extracted audio to ${savedName}`,
+        lastSavedMessage: `Downloaded ${filename} (${formatFileSize(byteSize)} · 32 kbps mono MP3)`,
       }));
     } catch (err) {
       const msg =
-        err instanceof Error ? err.message : "Could not export extracted audio.";
+        err instanceof Error ? err.message : "Could not compress extracted audio.";
       updateLecture(activeLecture.id, (prev) => ({
         ...prev,
         lastSavedMessage: msg,
       }));
+    } finally {
+      setAudioDownloadProgress(null);
     }
-  }, [activeLecture, updateLecture]);
+  }, [activeLecture, audioDownloadProgress, updateLecture]);
 
   const handleDeleteLecture = useCallback(
     (id: string) => {
@@ -816,7 +824,8 @@ export default function App() {
                   : undefined
               }
               canDownloadAudio={downloadableAudioIds.includes(activeLecture.id)}
-              onDownloadAudio={handleDownloadAudio}
+              audioDownloadProgress={audioDownloadProgress}
+              onDownloadAudio={() => void handleDownloadAudio()}
               mediaUrl={canSeekMedia ? mediaUrl : null}
               mediaIsVideo={mediaIsVideo}
               mediaRef={mediaRef}

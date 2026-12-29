@@ -9,6 +9,7 @@ interface ProgressCardProps {
   onTogglePause: () => void;
   onRetry?: () => void;
   canDownloadAudio: boolean;
+  audioDownloadProgress: number | null;
   onDownloadAudio: () => void;
   mediaUrl: string | null;
   mediaIsVideo: boolean;
@@ -22,6 +23,7 @@ export function ProgressCard({
   onTogglePause,
   onRetry,
   canDownloadAudio,
+  audioDownloadProgress,
   onDownloadAudio,
   mediaUrl,
   mediaIsVideo,
@@ -102,11 +104,16 @@ export function ProgressCard({
               <button
                 type="button"
                 onClick={onDownloadAudio}
-                title="Download extracted 16 kHz mono WAV audio"
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-[#191C1A] border border-[#BFC9C1] font-label text-[14px] leading-5 font-medium hover:bg-[#F2F4F0] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F5238] transition-colors duration-150 whitespace-nowrap cursor-pointer"
+                disabled={audioDownloadProgress !== null}
+                title="Download full-length compressed 32 kbps mono MP3 (~8× smaller than WAV)"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-[#191C1A] border border-[#BFC9C1] font-label text-[14px] leading-5 font-medium hover:bg-[#F2F4F0] disabled:opacity-70 disabled:cursor-wait focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F5238] transition-colors duration-150 whitespace-nowrap cursor-pointer tabular-nums"
               >
                 <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Download Audio</span>
+                <span>
+                  {audioDownloadProgress !== null
+                    ? `Compressing ${audioDownloadProgress}%`
+                    : "Download MP3"}
+                </span>
               </button>
             )}
 

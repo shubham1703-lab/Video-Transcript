@@ -411,3 +411,123 @@ export function downloadExtractedAudioWav(
   window.setTimeout(() => URL.revokeObjectURL(url), 2000);
   return downloadName;
 }
+
+export const MP3_SPEECH_BITRATE_KBPS = 32;
+
+/**
+ * Compresses the full-length extracted 16 kHz mono audio into a small 32 kbps MP3
+ * (~0.24 MB/min — 8x smaller than WAV, ~28 MB for a 2-hour video, exact same length).
+ * Yields periodically so long lectures do not freeze the browser UI.
+ */
+export async function downloadExtractedAudioMp3(
+  sourceFilename: string,
+  options: {
+    localChunks?: LocalPcmChunk[];
+    serverChunks?: ExtractedChunk[];
+    sampleRate?: number;
+    kbps?: number;
+    onProgress?: (percent: number) => void;
+  },
+): Promise<{ filename: string; byteSize: number }> {
+  const { Mp3Encoder } = await import("@breezystack/lamejs");
+  const baseName = sourceFilename.replace(/\.[^.]+$/, "").trim() || "extracted_audio";
+  const downloadName = `${baseName}.mp3`;
+  const sampleRate = options.sampleRate ?? TARGET_SAMPLE_RATE;
+  const kbps = options.kbps ?? MP3_SPEECH_BITRATE_KBPS;
+
+  const encoder = new Mp3Encoder(1, sampleRate, kbps);
+  const blockSize = 1152;
+  const mp3Parts: BlobPart[] = [];
+  let totalMp3Bytes = 0;
+
+  const encodeInt16Array = async (
+    samples: Int16Array,
+    processedBefore: number,
+    grandTotal: number,
+  ) => {
+    let lastYieldAt = performance.now();
+    for (let i = 0; i < samples.length; i += blockSize) {
+      const slice = samples.subarray(i, Math.min(i + blockSize, samples.length));
+      const encoded = encoder.encodeBuffer(slice);
+      if (encoded.length > 0) {
+        const copy = new Uint8Array(encoded.length);
+        copy.set(encoded);
+        mp3Parts.push(copy);
+        totalMp3Bytes += copy.byteLength;
+      }
+
+      const now = performance.now();
+      if (now - lastYieldAt > 40) {
+        const pct = Math.min(99, Math.round(((processedBefore + i) / Math.max(1, grandTotal)) * 100));
+        options.onProgress?.(pct);
+        await new Promise((r) => window.setTimeout(r, 0));
+        lastYieldAt = performance.now();
+      }
+    }
+  };
+
+  if (options.localChunks && options.localChunks.length > 0) {
+    const totalSamples = options.localChunks.reduce((sum, c) => sum + c.samples.length, 0);
+    let processed = 0;
+
+    for (const chunk of options.localChunks) {
+      const len = chunk.samples.length;
+      const int16 = new Int16Array(len);
+      for (let i = 0; i < len; i++) {
+        const clamped = Math.max(-1, Math.min(1, chunk.samples[i] ?? 0));
+        int16[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+      }
+      await encodeInt16Array(int16, processed, totalSamples);
+      processed += len;
+      options.onProgress?.(Math.min(99, Math.round((processed / Math.max(1, totalSamples)) * 100)));
+    }
+  } else if (options.serverChunks && options.serverChunks.length > 0) {
+    const int16Chunks: Int16Array[] = [];
+    let totalSamples = 0;
+    for (const chunk of options.serverChunks) {
+      if (chunk.mimeType === "audio/wav") {
+        const raw = base64ToBytes(chunk.base64);
+        const pcmOnly = raw.byteLength > 44 ? raw.subarray(44) : raw;
+        const sampleCount = Math.floor(pcmOnly.byteLength / 2);
+        const view = new DataView(pcmOnly.buffer, pcmOnly.byteOffset, sampleCount * 2);
+        const int16 = new Int16Array(sampleCount);
+        for (let i = 0; i < sampleCount; i++) {
+          int16[i] = view.getInt16(i * 2, true);
+        }
+        int16Chunks.push(int16);
+        totalSamples += sampleCount;
+      }
+    }
+    if (int16Chunks.length === 0) {
+      throw new Error("Extracted audio is not available for MP3 export.");
+    }
+    let processed = 0;
+    for (const int16 of int16Chunks) {
+      await encodeInt16Array(int16, processed, totalSamples);
+      processed += int16.length;
+      options.onProgress?.(Math.min(99, Math.round((processed / Math.max(1, totalSamples)) * 100)));
+    }
+  } else {
+    throw new Error("No extracted audio is available to download.");
+  }
+
+  const end = encoder.flush();
+  if (end.length > 0) {
+    const copy = new Uint8Array(end.length);
+    copy.set(end);
+    mp3Parts.push(copy);
+    totalMp3Bytes += copy.byteLength;
+  }
+
+  options.onProgress?.(100);
+  const blob = new Blob(mp3Parts, { type: "audio/mpeg" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = downloadName;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+  return { filename: downloadName, byteSize: totalMp3Bytes };
+}
