@@ -74,7 +74,7 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
-function encodeMonoWavPCM16(samples: Float32Array, sampleRate: number): ArrayBuffer {
+export function encodeMonoWavPCM16(samples: Float32Array, sampleRate: number): ArrayBuffer {
   const dataLength = samples.length * 2;
   const buffer = new ArrayBuffer(44 + dataLength);
   const view = new DataView(buffer);
@@ -311,4 +311,103 @@ export async function prepareMediaForTranscription(
   throw new Error(
     "This browser could not decode the audio track from this file. Please try an MP4 (AAC), MOV, WebM, MP3, M4A, or WAV file.",
   );
+}
+
+function buildWavHeader(dataLength: number, sampleRate: number): ArrayBuffer {
+  const header = new ArrayBuffer(44);
+  const view = new DataView(header);
+  const writeAscii = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+  writeAscii(0, "RIFF");
+  view.setUint32(4, 36 + dataLength, true);
+  writeAscii(8, "WAVE");
+  writeAscii(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // byte rate
+  view.setUint16(32, 2, true); // block align
+  view.setUint16(34, 16, true); // bits per sample
+  writeAscii(36, "data");
+  view.setUint32(40, dataLength, true);
+  return header;
+}
+
+function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(base64);
+  const buf = new ArrayBuffer(binary.length);
+  const bytes = new Uint8Array(buf);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/**
+ * Generates and downloads a single 16 kHz mono 16-bit PCM .wav file on demand
+ * directly from extracted local PCM chunks or server WAV chunks (minimal RAM overhead).
+ */
+export function downloadExtractedAudioWav(
+  sourceFilename: string,
+  options: {
+    localChunks?: LocalPcmChunk[];
+    serverChunks?: ExtractedChunk[];
+    sampleRate?: number;
+  },
+): string {
+  const baseName = sourceFilename.replace(/\.[^.]+$/, "").trim() || "extracted_audio";
+  const downloadName = `${baseName}.wav`;
+  const sampleRate = options.sampleRate ?? TARGET_SAMPLE_RATE;
+  const parts: BlobPart[] = [];
+
+  if (options.localChunks && options.localChunks.length > 0) {
+    const totalSamples = options.localChunks.reduce(
+      (sum, chunk) => sum + chunk.samples.length,
+      0,
+    );
+    parts.push(buildWavHeader(totalSamples * 2, sampleRate));
+
+    for (const chunk of options.localChunks) {
+      const len = chunk.samples.length;
+      const buf = new ArrayBuffer(len * 2);
+      const view = new DataView(buf);
+      for (let i = 0; i < len; i++) {
+        const clamped = Math.max(-1, Math.min(1, chunk.samples[i] ?? 0));
+        view.setInt16(i * 2, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+      }
+      parts.push(buf);
+    }
+  } else if (options.serverChunks && options.serverChunks.length > 0) {
+    const pcmSlices: Uint8Array<ArrayBuffer>[] = [];
+    let totalBytes = 0;
+    for (const chunk of options.serverChunks) {
+      if (chunk.mimeType === "audio/wav") {
+        const raw = base64ToBytes(chunk.base64);
+        const pcmOnly = raw.byteLength > 44 ? raw.slice(44) : raw;
+        pcmSlices.push(pcmOnly);
+        totalBytes += pcmOnly.byteLength;
+      }
+    }
+    if (pcmSlices.length === 0) {
+      throw new Error("Extracted WAV audio is not available for this file format.");
+    }
+    parts.push(buildWavHeader(totalBytes, sampleRate), ...pcmSlices);
+  } else {
+    throw new Error("No extracted audio is available to download.");
+  }
+
+  const blob = new Blob(parts, { type: "audio/wav" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = downloadName;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+  return downloadName;
 }

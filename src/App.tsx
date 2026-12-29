@@ -5,9 +5,11 @@ import { ProgressCard } from "./components/ProgressCard";
 import { TranscriptCard } from "./components/TranscriptCard";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import {
+  downloadExtractedAudioWav,
   prepareMediaForLocalWhisper,
   prepareMediaForTranscription,
   type ExtractedChunk,
+  type LocalPcmChunk,
   type PreparedLocalMedia,
   type PreparedMedia,
 } from "./lib/audioExtractor";
@@ -97,9 +99,20 @@ export default function App() {
   const [mediaIsVideo, setMediaIsVideo] = useState(false);
   const [mediaLectureId, setMediaLectureId] = useState<string | null>(null);
   const [activeMediaTimeSec, setActiveMediaTimeSec] = useState<number | null>(null);
+  const [downloadableAudioIds, setDownloadableAudioIds] = useState<string[]>([]);
 
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const activeJobRef = useRef<ActiveJob | null>(null);
+  const extractedAudioMapRef = useRef<
+    Map<
+      string,
+      {
+        filename: string;
+        localChunks?: LocalPcmChunk[];
+        serverChunks?: ExtractedChunk[];
+      }
+    >
+  >(new Map());
   const abortControllerRef = useRef<AbortController | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const workerReqIdRef = useRef(0);
@@ -524,6 +537,13 @@ export default function App() {
 
           const elapsedSec = ((performance.now() - extractStart) / 1000).toFixed(1);
           job.localPrepared = prepared;
+          extractedAudioMapRef.current.set(lectureId, {
+            filename: file.name,
+            localChunks: prepared.chunks,
+          });
+          setDownloadableAudioIds((prev) =>
+            prev.includes(lectureId) ? prev : [...prev, lectureId],
+          );
 
           updateLecture(lectureId, (prev) => ({
             ...prev,
@@ -551,6 +571,15 @@ export default function App() {
 
           const elapsedSec = ((performance.now() - extractStart) / 1000).toFixed(1);
           job.serverPrepared = prepared;
+          if (prepared.strategy === "wav-chunks") {
+            extractedAudioMapRef.current.set(lectureId, {
+              filename: file.name,
+              serverChunks: prepared.chunks,
+            });
+            setDownloadableAudioIds((prev) =>
+              prev.includes(lectureId) ? prev : [...prev, lectureId],
+            );
+          }
 
           updateLecture(lectureId, (prev) => ({
             ...prev,
@@ -682,12 +711,37 @@ export default function App() {
     [activeLecture, updateLecture],
   );
 
+  const handleDownloadAudio = useCallback(() => {
+    if (!activeLecture) return;
+    const entry = extractedAudioMapRef.current.get(activeLecture.id);
+    if (!entry) return;
+    try {
+      const savedName = downloadExtractedAudioWav(entry.filename, {
+        localChunks: entry.localChunks,
+        serverChunks: entry.serverChunks,
+      });
+      updateLecture(activeLecture.id, (prev) => ({
+        ...prev,
+        lastSavedMessage: `Downloaded extracted audio to ${savedName}`,
+      }));
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Could not export extracted audio.";
+      updateLecture(activeLecture.id, (prev) => ({
+        ...prev,
+        lastSavedMessage: msg,
+      }));
+    }
+  }, [activeLecture, updateLecture]);
+
   const handleDeleteLecture = useCallback(
     (id: string) => {
       if (activeJobRef.current?.lectureId === id) {
         abortControllerRef.current?.abort();
         activeJobRef.current = null;
       }
+      extractedAudioMapRef.current.delete(id);
+      setDownloadableAudioIds((prev) => prev.filter((item) => item !== id));
       setLectures((prev) => {
         const next = prev.filter((item) => item.id !== id);
         if (activeLectureId === id) {
@@ -761,6 +815,8 @@ export default function App() {
                   ? handleRetry
                   : undefined
               }
+              canDownloadAudio={downloadableAudioIds.includes(activeLecture.id)}
+              onDownloadAudio={handleDownloadAudio}
               mediaUrl={canSeekMedia ? mediaUrl : null}
               mediaIsVideo={mediaIsVideo}
               mediaRef={mediaRef}

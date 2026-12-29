@@ -1,5 +1,5 @@
 import type { RefObject } from "react";
-import { AlertCircle, RotateCcw } from "lucide-react";
+import { AlertCircle, Download, RotateCcw } from "lucide-react";
 import type { LectureRecord } from "../types/transcript";
 import { formatDurationShort, formatFileSize } from "../lib/formatters";
 
@@ -8,6 +8,8 @@ interface ProgressCardProps {
   isBusy: boolean;
   onTogglePause: () => void;
   onRetry?: () => void;
+  canDownloadAudio: boolean;
+  onDownloadAudio: () => void;
   mediaUrl: string | null;
   mediaIsVideo: boolean;
   mediaRef: RefObject<HTMLMediaElement | null>;
@@ -19,6 +21,8 @@ export function ProgressCard({
   isBusy,
   onTogglePause,
   onRetry,
+  canDownloadAudio,
+  onDownloadAudio,
   mediaUrl,
   mediaIsVideo,
   mediaRef,
@@ -89,10 +93,22 @@ export function ProgressCard({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <span className="font-mono text-[13px] leading-5 font-medium text-[#0F5238] tabular-nums">
               {clampedPercent}%
             </span>
+
+            {canDownloadAudio && (
+              <button
+                type="button"
+                onClick={onDownloadAudio}
+                title="Download extracted 16 kHz mono WAV audio"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white text-[#191C1A] border border-[#BFC9C1] font-label text-[14px] leading-5 font-medium hover:bg-[#F2F4F0] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F5238] transition-colors duration-150 whitespace-nowrap cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Download Audio</span>
+              </button>
+            )}
 
             {lecture.status === "error" && onRetry ? (
               <button
