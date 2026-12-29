@@ -1,13 +1,17 @@
 import { AudioWaveform, Cpu, Lock } from "lucide-react";
-import type { TranscriptionStatus } from "../types/transcript";
+import { LOCAL_MODEL_OPTIONS, type LocalModelId, type TranscriptionStatus } from "../types/transcript";
 
 interface HeaderProps {
   status: TranscriptionStatus;
   engineMode: "local" | "server";
+  localModelId: LocalModelId;
 }
 
-export function Header({ status, engineMode }: HeaderProps) {
+export function Header({ status, engineMode, localModelId }: HeaderProps) {
   const isLocal = engineMode === "local";
+  const modelShort =
+    LOCAL_MODEL_OPTIONS.find((m) => m.id === localModelId)?.shortLabel ??
+    "whisper-base · local";
 
   const badgeText =
     status === "extracting"
@@ -58,7 +62,7 @@ export function Header({ status, engineMode }: HeaderProps) {
           <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#ECEEEA] border border-[#BFC9C1] whitespace-nowrap shrink-0">
             <Cpu className="w-4 h-4 text-[#404943] shrink-0" aria-hidden="true" />
             <span className="font-mono text-[12px] leading-4 text-[#191C1A]">
-              {isLocal ? "whisper-tiny.en · local" : "gemini-3.5-transcribe"}
+              {isLocal ? modelShort : "gemini-3.5-transcribe"}
             </span>
           </div>
         </div>

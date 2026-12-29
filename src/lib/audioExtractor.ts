@@ -2,7 +2,7 @@ import { extractMono16kWithFFmpeg } from "./ffmpegExtractor";
 
 export const TARGET_SAMPLE_RATE = 16000;
 export const SERVER_CHUNK_DURATION_SEC = 90;
-export const LOCAL_CHUNK_DURATION_SEC = 30;
+export const LOCAL_CHUNK_DURATION_SEC = 25;
 export const MAX_DIRECT_UPLOAD_BYTES = 18 * 1024 * 1024;
 export const MAX_WEBAUDIO_FILE_BYTES = 120 * 1024 * 1024;
 

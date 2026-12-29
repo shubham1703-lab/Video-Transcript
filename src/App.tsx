@@ -20,18 +20,27 @@ import {
   saveLectures,
 } from "./lib/formatters";
 import { createInitialSampleLecture } from "./lib/sampleData";
-import type {
-  LectureRecord,
-  TranscriptSegment,
-  TranscriptTab,
+import {
+  LANGUAGE_OPTIONS,
+  LOCAL_MODEL_OPTIONS,
+  type LectureRecord,
+  type LocalModelId,
+  type TranscriptionLanguage,
+  type TranscriptSegment,
+  type TranscriptTab,
 } from "./types/transcript";
 
 type EngineMode = "local" | "server";
+
+const MODEL_PREF_KEY = "sagescribe_local_model_v1";
+const LANG_PREF_KEY = "sagescribe_language_v1";
 
 interface ActiveJob {
   lectureId: string;
   file: File;
   mode: EngineMode;
+  modelId: LocalModelId;
+  language: TranscriptionLanguage;
   serverPrepared: PreparedMedia | null;
   localPrepared: PreparedLocalMedia | null;
   nextChunkIndex: number;
@@ -68,6 +77,28 @@ export default function App() {
   const [copied, setCopied] = useState(false);
   // Default to local in-browser Whisper so static hosts (GitHub Pages) work out of the box.
   const [engineMode, setEngineMode] = useState<EngineMode>("local");
+  const [localModelId, setLocalModelId] = useState<LocalModelId>(() => {
+    try {
+      const saved = window.localStorage.getItem(MODEL_PREF_KEY);
+      if (saved && LOCAL_MODEL_OPTIONS.some((m) => m.id === saved)) {
+        return saved as LocalModelId;
+      }
+    } catch {
+      // ignore
+    }
+    return "onnx-community/whisper-base";
+  });
+  const [language, setLanguage] = useState<TranscriptionLanguage>(() => {
+    try {
+      const saved = window.localStorage.getItem(LANG_PREF_KEY);
+      if (saved && LANGUAGE_OPTIONS.some((l) => l.id === saved)) {
+        return saved as TranscriptionLanguage;
+      }
+    } catch {
+      // ignore
+    }
+    return "auto";
+  });
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [mediaIsVideo, setMediaIsVideo] = useState(false);
   const [mediaLectureId, setMediaLectureId] = useState<string | null>(null);
@@ -89,6 +120,22 @@ export default function App() {
   useEffect(() => {
     saveLectures(lectures);
   }, [lectures]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(MODEL_PREF_KEY, localModelId);
+    } catch {
+      // ignore
+    }
+  }, [localModelId]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LANG_PREF_KEY, language);
+    } catch {
+      // ignore
+    }
+  }, [language]);
 
   // Switch automatically to server-side transcription only when a backend with a key is live
   useEffect(() => {
@@ -189,10 +236,14 @@ export default function App() {
       samples: Float32Array,
       startSec: number,
       endSec: number,
+      modelId: LocalModelId,
+      langId: TranscriptionLanguage,
       onModelProgress: (msg: string) => void,
     ): Promise<Array<{ startSec: number; endSec: number; text: string }>> => {
       const worker = getWhisperWorker();
       const requestId = ++workerReqIdRef.current;
+      const langMeta = LANGUAGE_OPTIONS.find((l) => l.id === langId);
+      const isEnglishOnly = modelId.endsWith(".en");
 
       return new Promise((resolve, reject) => {
         const handleMessage = (event: MessageEvent<WorkerMessage>) => {
@@ -239,9 +290,12 @@ export default function App() {
           {
             type: "transcribe-chunk",
             requestId,
+            modelId,
             audio: transferable,
             startSec,
             endSec,
+            language: isEnglishOnly ? undefined : langMeta?.whisperLang,
+            task: isEnglishOnly ? undefined : langMeta?.whisperTask,
           },
           [transferable.buffer],
         );
@@ -329,6 +383,8 @@ export default function App() {
               localChunk.samples,
               localChunk.startSec,
               localChunk.endSec,
+              job.modelId,
+              job.language,
               (msg) => {
                 if (activeJobRef.current !== job || job.paused) return;
                 updateLecture(job.lectureId, (prev) => ({
@@ -443,6 +499,16 @@ export default function App() {
 
       const exportFilename = `${deriveExportBase(file.name)}.md`;
       const activeMode = engineMode;
+      const selectedModelMeta =
+        LOCAL_MODEL_OPTIONS.find((m) => m.id === localModelId) ?? LOCAL_MODEL_OPTIONS[0];
+      const selectedLangMeta =
+        LANGUAGE_OPTIONS.find((l) => l.id === language) ?? LANGUAGE_OPTIONS[0];
+      const effectiveLanguageLabel =
+        activeMode === "local"
+          ? selectedModelMeta.multilingual
+            ? selectedLangMeta.label
+            : "English only"
+          : "Auto-detected";
 
       const newLecture: LectureRecord = {
         id: lectureId,
@@ -450,15 +516,14 @@ export default function App() {
         title: deriveTitleFromFilename(file.name),
         fileSizeBytes: file.size,
         durationSec: 0,
-        languageLabel:
-          activeMode === "local" ? "English (Whisper local)" : "Auto-detected",
+        languageLabel: effectiveLanguageLabel,
         status: "extracting",
         progressPercent: 4,
         transcribedSec: 0,
         statusLine: "Extracting audio track locally in browser…",
         hardwareLine:
           activeMode === "local"
-            ? "Preparing 16 kHz PCM for local Whisper…"
+            ? `Preparing 16 kHz PCM for ${selectedModelMeta.shortLabel}…`
             : "Preparing local WAV chunks…",
         segments: [],
         createdAt: Date.now(),
@@ -474,6 +539,8 @@ export default function App() {
         lectureId,
         file,
         mode: activeMode,
+        modelId: localModelId,
+        language,
         serverPrepared: null,
         localPrepared: null,
         nextChunkIndex: 0,
@@ -507,7 +574,7 @@ export default function App() {
             completedChunks: 0,
             progressPercent: 8,
             status: "transcribing",
-            statusLine: `Audio extracted in ${elapsedSec}s · Loading local Whisper engine (first run downloads ~40 MB once)…`,
+            statusLine: `Audio extracted in ${elapsedSec}s · Loading ${selectedModelMeta.label} (cached after first download)…`,
             hardwareLine: prepared.audioSummary,
             extractedWavInfo: prepared.audioSummary,
             updatedAt: Date.now(),
@@ -559,7 +626,7 @@ export default function App() {
         }));
       }
     },
-    [engineMode, runJobLoop, updateLecture],
+    [engineMode, language, localModelId, runJobLoop, updateLecture],
   );
 
   const handleTogglePause = useCallback(() => {
@@ -718,13 +785,22 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAF6] text-[#191C1A]">
-      <Header status={activeLecture.status} engineMode={engineMode} />
+      <Header
+        status={activeLecture.status}
+        engineMode={engineMode}
+        localModelId={localModelId}
+      />
 
       <main className="flex-1 w-full max-w-[960px] mx-auto px-4 sm:px-8 py-6 flex flex-col gap-6">
         <DropzoneSection
           expanded={dropzoneExpanded}
           onToggleExpanded={() => setDropzoneExpanded((v) => !v)}
           onFileSelected={(file) => void handleFileSelected(file)}
+          engineMode={engineMode}
+          localModelId={localModelId}
+          onLocalModelChange={setLocalModelId}
+          language={language}
+          onLanguageChange={setLanguage}
           savedLectures={lectures}
           activeLectureId={activeLecture.id}
           onSelectLecture={(id) => {

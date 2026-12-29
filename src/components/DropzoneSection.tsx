@@ -1,6 +1,12 @@
 import { useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { ChevronDown, ChevronUp, FileVideo, Trash2 } from "lucide-react";
-import type { LectureRecord } from "../types/transcript";
+import {
+  LANGUAGE_OPTIONS,
+  LOCAL_MODEL_OPTIONS,
+  type LectureRecord,
+  type LocalModelId,
+  type TranscriptionLanguage,
+} from "../types/transcript";
 import { formatDurationShort, formatFileSize } from "../lib/formatters";
 
 interface DropzoneSectionProps {
@@ -8,6 +14,11 @@ interface DropzoneSectionProps {
   onToggleExpanded: () => void;
   onFileSelected: (file: File) => void;
   disabled?: boolean;
+  engineMode: "local" | "server";
+  localModelId: LocalModelId;
+  onLocalModelChange: (id: LocalModelId) => void;
+  language: TranscriptionLanguage;
+  onLanguageChange: (lang: TranscriptionLanguage) => void;
   savedLectures: LectureRecord[];
   activeLectureId: string;
   onSelectLecture: (id: string) => void;
@@ -19,6 +30,11 @@ export function DropzoneSection({
   onToggleExpanded,
   onFileSelected,
   disabled,
+  engineMode,
+  localModelId,
+  onLocalModelChange,
+  language,
+  onLanguageChange,
   savedLectures,
   activeLectureId,
   onSelectLecture,
@@ -26,6 +42,9 @@ export function DropzoneSection({
 }: DropzoneSectionProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+
+  const activeModelMeta =
+    LOCAL_MODEL_OPTIONS.find((m) => m.id === localModelId) ?? LOCAL_MODEL_OPTIONS[0];
 
   const openPicker = () => {
     if (disabled) return;
@@ -144,6 +163,53 @@ export function DropzoneSection({
               <span>Select Video File</span>
             </button>
           </div>
+
+          {engineMode === "local" && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-1">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-2 text-[13px] text-[#404943]">
+                  <span className="font-medium text-[#191C1A]">Model</span>
+                  <select
+                    value={localModelId}
+                    onChange={(e) => onLocalModelChange(e.target.value as LocalModelId)}
+                    className="rounded-lg bg-white border border-[#BFC9C1] px-2.5 py-1 text-[13px] text-[#191C1A] focus:outline-none focus:border-[#0F5238] cursor-pointer"
+                  >
+                    {LOCAL_MODEL_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="inline-flex items-center gap-2 text-[13px] text-[#404943]">
+                  <span className="font-medium text-[#191C1A]">Language</span>
+                  <select
+                    value={activeModelMeta.multilingual ? language : "en"}
+                    disabled={!activeModelMeta.multilingual}
+                    onChange={(e) =>
+                      onLanguageChange(e.target.value as TranscriptionLanguage)
+                    }
+                    className="rounded-lg bg-white border border-[#BFC9C1] px-2.5 py-1 text-[13px] text-[#191C1A] disabled:opacity-60 disabled:cursor-not-allowed focus:outline-none focus:border-[#0F5238] cursor-pointer"
+                  >
+                    {activeModelMeta.multilingual ? (
+                      LANGUAGE_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))
+                    ) : (
+                      <option value="en">English only</option>
+                    )}
+                  </select>
+                </label>
+              </div>
+
+              <span className="text-[12px] text-[#404943]">
+                For Hinglish lectures, use <span className="font-medium text-[#191C1A]">Whisper Small</span> + <span className="font-medium text-[#191C1A]">Hindi / Hinglish → English</span>
+              </span>
+            </div>
+          )}
 
           {savedLectures.length > 1 && (
             <div className="flex flex-col gap-1 pt-1">
