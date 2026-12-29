@@ -61,8 +61,8 @@ export function TranscriptCard({
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const wordCount = useMemo(
-    () => (lecture.isSample && lecture.segments.length === 4 ? 4890 : countWords(lecture.segments)),
-    [lecture.isSample, lecture.segments],
+    () => countWords(lecture.segments),
+    [lecture.segments],
   );
 
   const filteredSegments = useMemo<TranscriptSegment[]>(() => {

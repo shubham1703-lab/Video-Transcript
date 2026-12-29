@@ -19,7 +19,6 @@ import {
   loadSavedLectures,
   saveLectures,
 } from "./lib/formatters";
-import { createInitialSampleLecture } from "./lib/sampleData";
 import {
   LANGUAGE_OPTIONS,
   LOCAL_MODEL_OPTIONS,
@@ -60,16 +59,10 @@ interface WorkerMessage {
 }
 
 export default function App() {
-  const [lectures, setLectures] = useState<LectureRecord[]>(() => {
-    const saved = loadSavedLectures();
-    if (saved.length > 0) return saved;
-    return [createInitialSampleLecture()];
-  });
-
-  const [activeLectureId, setActiveLectureId] = useState<string>(() => {
-    const saved = loadSavedLectures();
-    return saved.length > 0 ? saved[0].id : createInitialSampleLecture().id;
-  });
+  const [lectures, setLectures] = useState<LectureRecord[]>(() => loadSavedLectures());
+  const [activeLectureId, setActiveLectureId] = useState<string>(
+    () => loadSavedLectures()[0]?.id ?? "",
+  );
 
   const [dropzoneExpanded, setDropzoneExpanded] = useState(true);
   const [activeTab, setActiveTab] = useState<TranscriptTab>("timestamped");
@@ -112,9 +105,7 @@ export default function App() {
   const copyTimerRef = useRef<number | null>(null);
 
   const activeLecture =
-    lectures.find((l) => l.id === activeLectureId) ??
-    lectures[0] ??
-    createInitialSampleLecture();
+    lectures.find((l) => l.id === activeLectureId) ?? lectures[0] ?? null;
 
   // Persist lectures locally in browser storage
   useEffect(() => {
@@ -186,40 +177,6 @@ export default function App() {
     },
     [],
   );
-
-  // Smooth progression when the user explicitly resumes the sample lecture preview
-  useEffect(() => {
-    if (!activeLecture.isSample || activeLecture.status !== "transcribing") {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      setLectures((prev) =>
-        prev.map((item) => {
-          if (item.id !== activeLecture.id || item.status !== "transcribing") return item;
-          const nextPercent = Math.min(100, item.progressPercent + 4);
-          const nextSec = Math.round((nextPercent / 100) * item.durationSec);
-          if (nextPercent >= 100) {
-            return {
-              ...item,
-              status: "complete",
-              progressPercent: 100,
-              transcribedSec: item.durationSec,
-              statusLine: `Sample preview complete · ${formatTimestamp(item.durationSec)} / ${formatTimestamp(item.durationSec)}`,
-              updatedAt: Date.now(),
-            };
-          }
-          return {
-            ...item,
-            progressPercent: nextPercent,
-            transcribedSec: nextSec,
-            statusLine: `Audio stream extracted in 2.4s · Segments ${formatTimestamp(nextSec)} / ${formatTimestamp(item.durationSec)}`,
-            updatedAt: Date.now(),
-          };
-        }),
-      );
-    }, 350);
-    return () => window.clearInterval(timer);
-  }, [activeLecture.id, activeLecture.isSample, activeLecture.status]);
 
   const getWhisperWorker = useCallback((): Worker => {
     if (!workerRef.current) {
@@ -630,28 +587,7 @@ export default function App() {
   );
 
   const handleTogglePause = useCallback(() => {
-    if (activeLecture.isSample) {
-      updateLecture(activeLecture.id, (prev) => {
-        if (prev.status === "complete") {
-          return {
-            ...prev,
-            status: "transcribing",
-            progressPercent: 0,
-            transcribedSec: 0,
-            statusLine: `Audio stream extracted in 2.4s · Segments 00:00:00 / ${formatTimestamp(prev.durationSec)}`,
-            updatedAt: Date.now(),
-          };
-        }
-        const nextStatus = prev.status === "paused" ? "transcribing" : "paused";
-        return {
-          ...prev,
-          status: nextStatus,
-          updatedAt: Date.now(),
-        };
-      });
-      return;
-    }
-
+    if (!activeLecture) return;
     const job = activeJobRef.current;
     if (!job || job.lectureId !== activeLecture.id) return;
 
@@ -680,6 +616,7 @@ export default function App() {
   }, [activeLecture, runJobLoop, updateLecture]);
 
   const handleRetry = useCallback(() => {
+    if (!activeLecture) return;
     const job = activeJobRef.current;
     if (job && job.lectureId === activeLecture.id) {
       if (job.localPrepared || job.serverPrepared) {
@@ -697,9 +634,10 @@ export default function App() {
         void handleFileSelected(job.file);
       }
     }
-  }, [activeLecture.id, handleFileSelected, runJobLoop, updateLecture]);
+  }, [activeLecture, handleFileSelected, runJobLoop, updateLecture]);
 
   const handleCopy = useCallback(async () => {
+    if (!activeLecture) return;
     const payload = getCopyPayload(activeLecture, activeTab);
     try {
       if (navigator.clipboard?.writeText) {
@@ -731,6 +669,7 @@ export default function App() {
 
   const handleExport = useCallback(
     (format: "md" | "txt" | "srt") => {
+      if (!activeLecture) return;
       const filename = exportLectureByFormat(activeLecture, format);
       const label = format === "srt" ? "SRT" : format === "txt" ? "plain text" : "Markdown";
       updateLecture(activeLecture.id, (prev) => ({
@@ -750,13 +689,8 @@ export default function App() {
       }
       setLectures((prev) => {
         const next = prev.filter((item) => item.id !== id);
-        if (next.length === 0) {
-          const fallback = createInitialSampleLecture();
-          setActiveLectureId(fallback.id);
-          return [fallback];
-        }
         if (activeLectureId === id) {
-          setActiveLectureId(next[0].id);
+          setActiveLectureId(next[0]?.id ?? "");
         }
         return next;
       });
@@ -771,7 +705,9 @@ export default function App() {
     [activeLectureId, mediaLectureId],
   );
 
-  const canSeekMedia = Boolean(mediaUrl && mediaLectureId === activeLecture.id);
+  const canSeekMedia = Boolean(
+    activeLecture && mediaUrl && mediaLectureId === activeLecture.id,
+  );
 
   const handleSeekTo = useCallback((seconds: number) => {
     const el = mediaRef.current;
@@ -786,7 +722,7 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAF6] text-[#191C1A]">
       <Header
-        status={activeLecture.status}
+        status={activeLecture?.status ?? "paused"}
         engineMode={engineMode}
         localModelId={localModelId}
       />
@@ -802,7 +738,7 @@ export default function App() {
           language={language}
           onLanguageChange={setLanguage}
           savedLectures={lectures}
-          activeLectureId={activeLecture.id}
+          activeLectureId={activeLecture?.id ?? ""}
           onSelectLecture={(id) => {
             setActiveLectureId(id);
             setSearchQuery("");
@@ -810,39 +746,57 @@ export default function App() {
           onDeleteLecture={handleDeleteLecture}
         />
 
-        <ProgressCard
-          lecture={activeLecture}
-          isBusy={activeLecture.status === "extracting" || activeLecture.status === "transcribing"}
-          onTogglePause={handleTogglePause}
-          onRetry={
-            activeJobRef.current?.lectureId === activeLecture.id ? handleRetry : undefined
-          }
-          mediaUrl={canSeekMedia ? mediaUrl : null}
-          mediaIsVideo={mediaIsVideo}
-          mediaRef={mediaRef}
-          onMediaTimeUpdate={setActiveMediaTimeSec}
-        />
+        {activeLecture ? (
+          <>
+            <ProgressCard
+              lecture={activeLecture}
+              isBusy={
+                activeLecture.status === "extracting" ||
+                activeLecture.status === "transcribing"
+              }
+              onTogglePause={handleTogglePause}
+              onRetry={
+                activeJobRef.current?.lectureId === activeLecture.id
+                  ? handleRetry
+                  : undefined
+              }
+              mediaUrl={canSeekMedia ? mediaUrl : null}
+              mediaIsVideo={mediaIsVideo}
+              mediaRef={mediaRef}
+              onMediaTimeUpdate={setActiveMediaTimeSec}
+            />
 
-        <TranscriptCard
-          lecture={activeLecture}
-          activeTab={activeTab}
-          onTabChange={setActiveTab}
-          searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
-          onUpdateTitle={(newTitle) =>
-            updateLecture(activeLecture.id, (prev) => ({
-              ...prev,
-              title: newTitle,
-              updatedAt: Date.now(),
-            }))
-          }
-          onCopy={() => void handleCopy()}
-          copied={copied}
-          onExport={handleExport}
-          canSeekMedia={canSeekMedia}
-          activeMediaTimeSec={activeMediaTimeSec}
-          onSeekTo={handleSeekTo}
-        />
+            <TranscriptCard
+              lecture={activeLecture}
+              activeTab={activeTab}
+              onTabChange={setActiveTab}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              onUpdateTitle={(newTitle) =>
+                updateLecture(activeLecture.id, (prev) => ({
+                  ...prev,
+                  title: newTitle,
+                  updatedAt: Date.now(),
+                }))
+              }
+              onCopy={() => void handleCopy()}
+              copied={copied}
+              onExport={handleExport}
+              canSeekMedia={canSeekMedia}
+              activeMediaTimeSec={activeMediaTimeSec}
+              onSeekTo={handleSeekTo}
+            />
+          </>
+        ) : (
+          <section className="rounded-xl bg-white border border-[#BFC9C1] px-6 py-12 text-center flex flex-col items-center gap-2">
+            <h2 className="font-display text-[24px] font-semibold text-[#191C1A]">
+              Ready for your first lecture
+            </h2>
+            <p className="font-body text-[14px] leading-[22px] text-[#404943] max-w-md">
+              Select or drop a video or audio file above to extract audio and generate a searchable, timestamped transcript.
+            </p>
+          </section>
+        )}
       </main>
     </div>
   );

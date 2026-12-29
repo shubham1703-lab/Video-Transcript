@@ -49,27 +49,21 @@ export function ProgressCard({
   const actionButtonLabel =
     lecture.status === "paused"
       ? "Resume"
-      : lecture.status === "complete"
-        ? "Replay"
-        : lecture.status === "error"
-          ? "Retry"
-          : "Pause";
+      : lecture.status === "error"
+        ? "Retry"
+        : "Pause";
 
   const showPauseButton =
     lecture.status === "transcribing" ||
     lecture.status === "extracting" ||
-    lecture.status === "paused" ||
-    (lecture.isSample && lecture.status === "complete");
+    lecture.status === "paused";
 
   const metaParts = [
     formatFileSize(lecture.fileSizeBytes),
     lecture.durationSec > 0 ? `${formatDurationShort(lecture.durationSec)} duration` : null,
-    lecture.isSample
-      ? "6.8× real-time"
-      : lecture.totalChunks && lecture.totalChunks > 0
-        ? `chunk ${Math.min(lecture.completedChunks ?? 0, lecture.totalChunks)} / ${lecture.totalChunks}`
-        : null,
-    lecture.isSample && lecture.status !== "complete" ? "~1m 45s remaining" : null,
+    lecture.totalChunks && lecture.totalChunks > 0
+      ? `chunk ${Math.min(lecture.completedChunks ?? 0, lecture.totalChunks)} / ${lecture.totalChunks}`
+      : null,
   ].filter(Boolean);
 
   return (
@@ -158,7 +152,7 @@ export function ProgressCard({
           </div>
         )}
 
-        {mediaUrl && !lecture.isSample && (
+        {mediaUrl && (
           <div className="pt-2 border-t border-[#E1E3DF]">
             {mediaIsVideo ? (
               <video

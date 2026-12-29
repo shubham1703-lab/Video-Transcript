@@ -211,7 +211,7 @@ export function DropzoneSection({
             </div>
           )}
 
-          {savedLectures.length > 1 && (
+          {savedLectures.length > 0 && (
             <div className="flex flex-col gap-1 pt-1">
               <span className="font-label text-[12px] font-medium text-[#404943] px-1">
                 Recent Transcripts ({savedLectures.length})
@@ -240,16 +240,14 @@ export function DropzoneSection({
                         </span>
                       </button>
 
-                      {!item.isSample && (
-                        <button
-                          type="button"
-                          onClick={() => onDeleteLecture(item.id)}
-                          aria-label={`Remove ${item.filename}`}
-                          className="p-1.5 rounded text-[#404943] hover:text-[#BA1A1A] hover:bg-[#FFDAD6]/40 transition-colors cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="w-4 h-4" aria-hidden="true" />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => onDeleteLecture(item.id)}
+                        aria-label={`Remove ${item.filename}`}
+                        className="p-1.5 rounded text-[#404943] hover:text-[#BA1A1A] hover:bg-[#FFDAD6]/40 transition-colors cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-4 h-4" aria-hidden="true" />
+                      </button>
                     </li>
                   );
                 })}

@@ -148,7 +148,9 @@ export function loadSavedLectures(): LectureRecord[] {
         typeof item === "object" &&
         item !== null &&
         typeof (item as LectureRecord).id === "string" &&
-        Array.isArray((item as LectureRecord).segments),
+        Array.isArray((item as LectureRecord).segments) &&
+        !(item as LectureRecord).isSample &&
+        (item as LectureRecord).id !== "sample-cs229-lecture-04",
     );
   } catch {
     return [];
