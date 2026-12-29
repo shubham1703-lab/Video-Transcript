@@ -1,5 +1,6 @@
-import { AudioWaveform, Cpu, Lock } from "lucide-react";
+import { Cpu, Lock } from "lucide-react";
 import { LOCAL_MODEL_OPTIONS, type LocalModelId, type TranscriptionStatus } from "../types/transcript";
+import { PWAInstallButton } from "./PWAInstallButton";
 
 interface HeaderProps {
   status: TranscriptionStatus;
@@ -33,9 +34,13 @@ export function Header({ status, engineMode, localModelId }: HeaderProps) {
     <header className="border-b border-[#BFC9C1] bg-white">
       <div className="max-w-[960px] mx-auto px-4 sm:px-8 py-4 flex items-center justify-between gap-4">
         <div className="flex items-center gap-4 min-w-0">
-          <div className="w-9 h-9 rounded-lg bg-[#0F5238] text-white flex items-center justify-center shrink-0">
-            <AudioWaveform className="w-5 h-5" aria-hidden="true" />
-          </div>
+          <img
+            src="./icon.svg"
+            alt="SageScribe logo"
+            width={36}
+            height={36}
+            className="w-9 h-9 rounded-lg shrink-0"
+          />
           <div className="flex flex-col min-w-0">
             <span className="font-display text-[26px] font-semibold tracking-[-0.25px] text-[#191C1A] leading-none truncate">
               SageScribe
@@ -49,6 +54,8 @@ export function Header({ status, engineMode, localModelId }: HeaderProps) {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton />
+
           <span
             role="status"
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full whitespace-nowrap shrink-0 ${badgeTone}`}

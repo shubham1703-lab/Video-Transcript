@@ -3,6 +3,7 @@ import { Header } from "./components/Header";
 import { DropzoneSection } from "./components/DropzoneSection";
 import { ProgressCard } from "./components/ProgressCard";
 import { TranscriptCard } from "./components/TranscriptCard";
+import { OfflineIndicator } from "./components/OfflineIndicator";
 import {
   prepareMediaForLocalWhisper,
   prepareMediaForTranscription,
@@ -798,6 +799,7 @@ export default function App() {
           </section>
         )}
       </main>
+      <OfflineIndicator />
     </div>
   );
 }
